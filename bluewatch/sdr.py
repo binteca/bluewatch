@@ -5,14 +5,27 @@ BlueWatch can drive several SDRs at once, each with its own role:
 - ``rtl433``     rtl_433 on the frequencies set in Config (the classic setup)
 - ``rtl433-868`` rtl_433 parked on 868 MHz (meters, alarms, Z-Wave), so the
                  other radio does not have to hop between 433 and 868
+- ``rtl433-315`` rtl_433 parked on 315 MHz (remotes and tyre sensors in the
+                 Americas and Asia)
+- ``rtl433-915`` rtl_433 parked on the 902-928 MHz band (sensors and meters
+                 in the Americas and Australia)
+- ``spectrum``   steps across a wide range and feeds the waterfall on the
+                 Spectrum page (spectrum.py)
 - ``off``
 
-RTL-SDR dongles are opened by rtl_433 directly; a HackRF through SoapySDR
-(``driver=hackrf``), which the Debian rtl_433 package supports.
+RTL-SDR dongles are opened by rtl_433 directly. Every other radio goes
+through SoapySDR, which rtl_433 supports when built with it: a HackRF
+(``driver=hackrf``), an SDRplay RSP (``driver=sdrplay``, needs the SDRplay
+API service and the SoapySDRPlay3 module), an Airspy R2/Mini
+(``driver=airspy``), a LimeSDR (``driver=lime``), a bladeRF
+(``driver=bladerf``) and an ADALM-Pluto (``driver=plutosdr``).
+
+Radios are found in Linux sysfs, or on macOS in the I/O Registry (``ioreg``).
 
 **Receive only, by construction.** Every SDR process BlueWatch starts goes
 through ``rx_command()``, which only accepts the receive tools listed in
-``RX_ONLY_TOOLS``. ``hackrf_transfer`` (the HackRF tool that can transmit) is
+``RX_ONLY_TOOLS`` (rtl_433 and the sweep tools rtl_power, hackrf_sweep and
+soapy_power, which only measure power). ``hackrf_transfer`` (the HackRF tool that can transmit) is
 not one of them, and there is no other code path that starts a process for
 an SDR. Replies on Meshtastic/MeshCore, if they ever come, go through the
 operator's own mesh node, never through an SDR.
@@ -25,7 +38,10 @@ import json
 import logging
 import math
 import os
+import plistlib
 import shutil
+import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,23 +49,63 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-RX_ONLY_TOOLS = frozenset({"rtl_433", "hackrf_info"})
+RX_ONLY_TOOLS = frozenset({"rtl_433", "hackrf_info", "rtl_power", "hackrf_sweep", "soapy_power"})
 # Tools that can transmit. Never started, whatever a setting says.
 TX_CAPABLE_TOOLS = frozenset({"hackrf_transfer", "hackrf_cpldjtag", "hackrf_spiflash", "rtl_tcp", "osmocom_siggen"})
 
-ROLES = ("rtl433", "rtl433-868", "off")
+ROLES = ("rtl433", "rtl433-868", "rtl433-315", "rtl433-915", "spectrum", "off")
 ROLE_LABELS = {
     "rtl433": "rtl_433 (frequencies from Config)",
     "rtl433-868": "rtl_433 on 868 MHz",
+    "rtl433-315": "rtl_433 on 315 MHz",
+    "rtl433-915": "rtl_433 on 915 MHz",
+    "spectrum": "Spectrum sweep (waterfall)",
     "off": "Off",
 }
 FREQS_868 = ["868.3M", "868.95M"]
+# Roles that park a radio on fixed frequencies (the Config list is not used).
+FIXED_ROLE_FREQS = {
+    "rtl433-868": FREQS_868,
+    "rtl433-315": ["315M"],
+    "rtl433-915": ["915M", "912.6M"],
+}
 
 # USB vendor:product -> kind
 USB_IDS = {
     ("0bda", "2838"): "rtl", ("0bda", "2832"): "rtl",
     ("1d50", "6089"): "hackrf", ("1d50", "604b"): "hackrf", ("1d50", "cc15"): "hackrf",
+    ("1d50", "60a1"): "airspy",
+    ("1d50", "6108"): "lime", ("0403", "601f"): "lime",
+    ("2cf0", "5246"): "bladerf", ("2cf0", "5250"): "bladerf",
+    ("0456", "b673"): "pluto",
 }
+# Vendors that only make SDRs: any product of theirs is that kind. SDRplay
+# adds a product id with every RSP model (RSP1, RSP1A, RSP1B, RSP2, RSPduo,
+# RSPdx, RSPdx-R2 ...), so the vendor is matched rather than a list.
+USB_VENDORS = {"1df7": "sdrplay"}
+
+KIND_LABELS = {
+    "rtl": "RTL-SDR", "hackrf": "HackRF One", "sdrplay": "SDRplay RSP",
+    "airspy": "Airspy", "lime": "LimeSDR", "bladerf": "bladeRF", "pluto": "ADALM-Pluto",
+}
+# kind -> SoapySDR driver name (rtl_433 -d "driver=...").
+SOAPY_DRIVERS = {
+    "hackrf": "hackrf", "sdrplay": "sdrplay", "airspy": "airspy",
+    "lime": "lime", "bladerf": "bladerf", "pluto": "plutosdr",
+}
+# The serial USB reports is the one SoapySDR selects by, for these kinds.
+# An SDRplay is selected by serial only when two are plugged in.
+SOAPY_SERIAL_KINDS = frozenset({"hackrf", "airspy", "bladerf"})
+# Radios that cannot run rtl_433's usual 1000k/1200k sample rates:
+# kind -> {wanted rate: rate the radio offers}.
+SAMPLE_RATES = {
+    "sdrplay": {"1200k": "2000k"},                  # the RSP API has 1M and 2M, not 1.2M
+    "airspy": {"1000k": "2500k", "1200k": "2500k"},  # Airspy R2: 2.5M or 10M
+}
+
+
+def kind_of(vid: str, pid: str) -> Optional[str]:
+    return USB_IDS.get((vid, pid)) or USB_VENDORS.get(vid)
 
 
 class TransmitRefused(RuntimeError):
@@ -69,13 +125,14 @@ def rx_command(argv: list[str]) -> list[str]:
 
 @dataclass
 class SdrDevice:
-    kind: str                 # "rtl" or "hackrf"
+    kind: str                 # "rtl", "hackrf", "sdrplay" ... (KIND_LABELS)
     serial: Optional[str]
     index: int                # position among devices of the same kind (librtlsdr's -d index)
     product: str = ""
     port: str = ""            # USB port path in sysfs, e.g. "1-1.2"
     shared_serial: bool = False   # another radio of this kind has the same serial
     busdev: tuple = (0, 0)    # (bus, address): the order librtlsdr lists radios in
+    several: bool = False     # more than one radio of this kind is plugged in
 
     @property
     def key(self) -> str:
@@ -87,37 +144,57 @@ class SdrDevice:
         return f"{self.kind}:{self.serial or self.index}"
 
     def default_role(self, first_rtl: bool) -> str:
-        # A HackRF listens on 868 MHz (meters, alarms, LoRaWAN-band sensors).
-        if self.kind == "hackrf":
+        # Any radio that is not an RTL-SDR listens on 868 MHz (meters,
+        # alarms, LoRaWAN-band sensors) until it is given another job.
+        if self.kind != "rtl":
             return "rtl433-868"
         return "rtl433" if first_rtl else "rtl433-868"
 
     def rtl433_device_arg(self) -> str:
-        if self.kind == "hackrf":
-            return "driver=hackrf" + (f",serial={self.serial}" if self.serial else "")
+        driver = SOAPY_DRIVERS.get(self.kind)
+        if driver:
+            by_serial = self.kind in SOAPY_SERIAL_KINDS or (self.kind == "sdrplay" and self.several)
+            return f"driver={driver}" + (f",serial={self.serial}" if self.serial and by_serial else "")
         # A shared serial cannot pick one radio; the index does (the order
         # librtlsdr lists them in, see discover()).
         return f":{self.serial}" if self.serial and not self.shared_serial else str(self.index)
 
+    def sample_rate(self, wanted: str) -> str:
+        """The sample rate to ask rtl_433 for on this radio."""
+        return SAMPLE_RATES.get(self.kind, {}).get(wanted, wanted)
+
     def as_dict(self) -> dict:
         return {"key": self.key, "kind": self.kind, "serial": self.serial, "index": self.index,
                 "product": self.product, "port": self.port, "shared_serial": self.shared_serial,
-                "label": ("HackRF One" if self.kind == "hackrf" else "RTL-SDR")}
+                "label": KIND_LABELS.get(self.kind, self.kind)}
+
+
+def _number(found: list[SdrDevice]) -> list[SdrDevice]:
+    # librtlsdr numbers radios in the order libusb lists them: by bus, then
+    # by the address the device got when plugged in.
+    for kind in {f.kind for f in found}:
+        same = sorted((f for f in found if f.kind == kind), key=lambda f: f.busdev)
+        serials = [f.serial for f in same]
+        for i, f in enumerate(same):
+            f.index = i
+            f.several = len(same) > 1
+            f.shared_serial = bool(f.serial) and serials.count(f.serial) > 1
+    return found
 
 
 def discover(sys_root: str = "/sys/bus/usb/devices") -> list[SdrDevice]:
-    """SDRs plugged in over USB (Linux sysfs; nothing found elsewhere)."""
+    """SDRs plugged in over USB: Linux sysfs, or the I/O Registry on macOS."""
     found: list[SdrDevice] = []
     root = Path(sys_root)
     if not root.is_dir():
-        return found
+        return discover_macos() if sys.platform == "darwin" else found
     for d in sorted(root.iterdir()):
         try:
             vid = (d / "idVendor").read_text().strip().lower()
             pid = (d / "idProduct").read_text().strip().lower()
         except OSError:
             continue
-        kind = USB_IDS.get((vid, pid))
+        kind = kind_of(vid, pid)
         if not kind:
             continue
         try:
@@ -133,15 +210,48 @@ def discover(sys_root: str = "/sys/bus/usb/devices") -> list[SdrDevice]:
         except (OSError, ValueError):
             busdev = (0, 0)
         found.append(SdrDevice(kind, serial, 0, product, port=d.name, busdev=busdev))
-    # librtlsdr numbers radios in the order libusb lists them: by bus, then
-    # by the address the device got when plugged in.
-    for kind in {f.kind for f in found}:
-        same = sorted((f for f in found if f.kind == kind), key=lambda f: f.busdev)
-        serials = [f.serial for f in same]
-        for i, f in enumerate(same):
-            f.index = i
-            f.shared_serial = bool(f.serial) and serials.count(f.serial) > 1
-    return found
+    return _number(found)
+
+
+def parse_ioreg(plist_bytes: bytes) -> list[SdrDevice]:
+    """SDRs in the output of ``ioreg -r -c IOUSBHostDevice -a`` (macOS)."""
+    try:
+        tree = plistlib.loads(plist_bytes) if plist_bytes.strip() else []
+    except Exception:
+        return []
+    found: list[SdrDevice] = []
+
+    def walk(node) -> None:
+        if isinstance(node, list):
+            for child in node:
+                walk(child)
+            return
+        if not isinstance(node, dict):
+            return
+        vid, pid = node.get("idVendor"), node.get("idProduct")
+        if isinstance(vid, int) and isinstance(pid, int):
+            kind = kind_of(f"{vid:04x}", f"{pid:04x}")
+            if kind:
+                location = node.get("locationID") if isinstance(node.get("locationID"), int) else 0
+                address = node.get("USB Address") if isinstance(node.get("USB Address"), int) else 0
+                serial = str(node.get("USB Serial Number") or node.get("kUSBSerialNumberString") or "").strip() or None
+                product = str(node.get("USB Product Name") or node.get("kUSBProductString") or "").strip()
+                found.append(SdrDevice(kind, serial, 0, product, port=f"{location:08x}" if location else "",
+                                       busdev=(location >> 24, address)))
+        walk(node.get("IORegistryEntryChildren"))
+
+    walk(tree)
+    return _number(found)
+
+
+def discover_macos() -> list[SdrDevice]:
+    """ioreg only lists USB devices; it opens no radio and starts no SDR tool."""
+    try:
+        out = subprocess.run(["/usr/sbin/ioreg", "-r", "-c", "IOUSBHostDevice", "-l", "-w", "0", "-a"],
+                             capture_output=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return parse_ioreg(out)
 
 
 # ---------------------------------------------------------------- serial
@@ -201,7 +311,7 @@ async def write_serial(dev: SdrDevice, serial: str) -> tuple[bool, str]:
 def plan(devices: list[SdrDevice], roles: dict) -> list[tuple[SdrDevice, str]]:
     """(device, role) for every plugged-in SDR, from the saved roles or the
     defaults: the first RTL-SDR runs rtl_433 as before, a second one 868 MHz,
-    a HackRF 868 MHz. A HackRF can also run the Config frequencies."""
+    any other radio 868 MHz. Every radio can run any of the jobs."""
     out = []
     first_rtl = True
     for dev in devices:

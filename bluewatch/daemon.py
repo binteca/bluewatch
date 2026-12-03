@@ -750,7 +750,9 @@ class BlueWatchDaemon:
         if os.environ.get("BLUEWATCH_RTL433", "1") == "0":
             logger.info("Sub-GHz (rtl_433) discovery disabled by BLUEWATCH_RTL433=0")
             return
-        from . import sdr
+        from . import sdr, spectrum
+        # One sweep per SDR with the spectrum job (spectrum.py): key -> (conf, Sweeper).
+        sweepers: dict[str, tuple[tuple, spectrum.Sweeper]] = {}
         # One rtl_433 per SDR with an rtl_433 role (sdr.py). Keyed by the
         # SDR's key; "default" when no SDR can be listed (not Linux), which
         # keeps the old single-dongle setup.
@@ -790,42 +792,64 @@ class BlueWatchDaemon:
                     enabled, frequencies = await db.get_rtl433_settings()
                     meters = await db.get_rtl433_meters()
                     roles = sdr.load_roles(await db.get_raw_setting("sdr_roles"))
+                    ranges = spectrum.load_ranges(await db.get_raw_setting("spectrum_ranges"))
                 except Exception as e:
                     logger.warning(f"Could not read rtl_433 settings: {e}")
-                    enabled, frequencies, meters, roles = True, None, "off", {}
+                    enabled, frequencies, meters, roles, ranges = True, None, "off", {}, {}
                 freq_list = [f.strip() for f in frequencies.split(",") if f.strip()] if frequencies else None
                 devices = sdr.discover()
                 wanted_rtl: dict[str, tuple] = {}
+                wanted_sweep: dict[str, tuple] = {}     # key -> (conf, device)
                 if not devices:
                     if enabled:
-                        wanted_rtl["default"] = (None, tuple(freq_list or ()), meters, True)
+                        wanted_rtl["default"] = (None, tuple(freq_list or ()), meters, True, "rtl")
                 else:
                     band_taken = False
                     for dev, role in sdr.plan(devices, roles):
                         sdr.STATUS[dev.key] = {**dev.as_dict(), "role": role, **{k: v for k, v in sdr.STATUS.get(dev.key, {}).items() if k in ("state", "error")}}
                         if role == "rtl433" and enabled:
-                            wanted_rtl[dev.key] = (dev.rtl433_device_arg(), tuple(freq_list or ()), meters, not band_taken)
+                            wanted_rtl[dev.key] = (dev.rtl433_device_arg(), tuple(freq_list or ()), meters, not band_taken, dev.kind)
                             band_taken = True
-                        elif role == "rtl433-868":
-                            wanted_rtl[dev.key] = (dev.rtl433_device_arg(), tuple(sdr.FREQS_868), "off", not band_taken)
+                        elif role in sdr.FIXED_ROLE_FREQS:
+                            wanted_rtl[dev.key] = (dev.rtl433_device_arg(), tuple(sdr.FIXED_ROLE_FREQS[role]), "off", not band_taken, dev.kind)
                             band_taken = True
+                        elif role == "spectrum":
+                            lo, hi = spectrum.range_for(dev, ranges)
+                            wanted_sweep[dev.key] = ((dev.kind, dev.rtl433_device_arg(), dev.index, lo, hi), dev)
                         else:
                             sdr.STATUS[dev.key]["state"] = "off"
                     for key in [k for k in sdr.STATUS if k not in {d.key for d in devices}]:
                         del sdr.STATUS[key]
                 if time.monotonic() < sdr.HOLD_UNTIL:
                     wanted_rtl = {}      # a radio's serial is being written (sdr.write_serial)
+                    wanted_sweep = {}
                 for key in [k for k in scanners if scanners[k][0] != wanted_rtl.get(k)]:
                     await scanners.pop(key)[1].stop()
-                sdr.RTL_OPEN = len(scanners)
+                for key in [k for k in sweepers if sweepers[k][0] != wanted_sweep.get(k, (None,))[0] or not sweepers[k][1].running]:
+                    await sweepers.pop(key)[1].stop()
+                    spectrum.SWEEPS.pop(key, None)
+                sdr.RTL_OPEN = len(scanners) + len(sweepers)
+                for key, (conf, dev) in wanted_sweep.items():
+                    if key in sweepers or time.monotonic() < retry_at.get("sweep:" + key, 0):
+                        continue
+                    sweeper = spectrum.Sweeper(dev, conf[3], conf[4])
+                    if await sweeper.start():
+                        sweepers[key] = (conf, sweeper)
+                        spectrum.SWEEPS[key] = sweeper
+                        sdr.STATUS.setdefault(key, {}).update(state="running", error=None)
+                    else:
+                        retry_at["sweep:" + key] = time.monotonic() + 120
+                        sdr.STATUS.setdefault(key, {}).update(state="not started", error=sweeper.error or "the sweep did not start")
+                sdr.RTL_OPEN = len(scanners) + len(sweepers)
                 for key, conf in wanted_rtl.items():
                     if key in scanners or time.monotonic() < retry_at.get(key, 0):
                         continue
-                    dev_arg, freqs, mtr, band = conf
-                    scanner = Rtl433Scanner(device_arg=dev_arg, band_monitor=band, name="" if key == "default" else key)
+                    dev_arg, freqs, mtr, band, kind = conf
+                    scanner = Rtl433Scanner(device_arg=dev_arg, band_monitor=band, name="" if key == "default" else key,
+                                            rate_for=lambda rate, kind=kind: sdr.SAMPLE_RATES.get(kind, {}).get(rate, rate))
                     if await scanner.start(frequencies=list(freqs) or None, meters=mtr):
                         scanners[key] = (conf, scanner)
-                        sdr.RTL_OPEN = len(scanners)
+                        sdr.RTL_OPEN = len(scanners) + len(sweepers)
                         sdr.STATUS.setdefault(key, {}).update(state="running", error=None)
                     else:
                         retry_at[key] = time.monotonic() + 120
@@ -841,6 +865,9 @@ class BlueWatchDaemon:
             await asyncio.sleep(self._RTL433_INTERVAL if scanners else 30)
         for _, scanner in scanners.values():
             await scanner.stop()
+        for key, (_, sweeper) in sweepers.items():
+            await sweeper.stop()
+            spectrum.SWEEPS.pop(key, None)
 
     async def _store_rtl433_device(self, device) -> None:
         livesignal.LIVE.note(device.key, device.rssi, "rf")

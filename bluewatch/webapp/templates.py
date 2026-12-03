@@ -4993,9 +4993,9 @@ SETTINGS_TEMPLATE = """
             <div class="panel">
                 <div class="panel-header">Radios and their jobs</div>
                 <div class="panel-body">
-                    <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.75rem;">Every RTL-SDR and HackRF plugged into this host, and what each one does. Several can run at once, each with its own job. Receive only: BlueWatch starts only receiving tools for these radios (rtl_433) and never the HackRF's transmit tool. A HackRF needs the <code>hackrf</code> and <code>soapysdr-module-hackrf</code> packages.</p>
+                    <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.75rem;">Every SDR plugged into this host (RTL-SDR, HackRF, SDRplay RSP, Airspy, LimeSDR, bladeRF, ADALM-Pluto), and what each one does. Several can run at once, each with its own job. Receive only: BlueWatch starts only receiving tools for these radios (rtl_433) and never a transmit tool. Every radio except an RTL-SDR needs rtl_433 built with SoapySDR and that radio's SoapySDR module (HackRF: <code>hackrf</code> and <code>soapysdr-module-hackrf</code>; SDRplay: the SDRplay API service and <code>SoapySDRPlay3</code>).</p>
                     <div id="sdr-list" style="font-size: 0.8rem;">Looking for radios…</div>
-                    <p style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.5rem;">Changes apply within 30 seconds. <b>rtl_433</b> uses the frequencies below; <b>rtl_433 on 868 MHz</b> parks a second radio (or the HackRF) there so neither has to hop.</p>
+                    <p style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.5rem;">Changes apply within 30 seconds. <b>rtl_433</b> uses the frequencies below; <b>rtl_433 on 868 MHz</b>, <b>315 MHz</b> or <b>915 MHz</b> parks a radio on that band so none has to hop.</p>
                 </div>
             </div>
 
@@ -6229,7 +6229,7 @@ SETTINGS_TEMPLATE = """
             try {
                 var d = await (await fetch('/api/sdr')).json();
                 if (!d.devices.length) {
-                    box.innerHTML = '<div style="color: var(--text-muted);">No RTL-SDR or HackRF found on USB. With a single RTL-SDR in a container, rtl_433 still runs with the settings below.</div>';
+                    box.innerHTML = '<div style="color: var(--text-muted);">No SDR found on USB. With a single RTL-SDR in a container, rtl_433 still runs with the settings below.</div>';
                 } else {
                     box.innerHTML = '<table class="device-table" style="width:100%"><thead><tr><th>Radio</th><th>Serial</th><th>Job</th><th>State</th></tr></thead><tbody>' +
                         d.devices.map(function (x) {

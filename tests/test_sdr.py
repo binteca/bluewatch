@@ -43,6 +43,47 @@ class DiscoverPlanTest(unittest.TestCase):
         self.assertEqual(devs[1].rtl433_device_arg(), "driver=hackrf,serial=abcd")
         self.assertEqual(devs[0].rtl433_device_arg(), ":00000001")
 
+    def test_sdrplay_and_other_soapy_radios(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            fake_usb(root, "1-1", "1df7", "3000", "RSP1A")       # SDRplay, any product id
+            fake_usb(root, "1-2", "1df7", "9999")                # a model newer than this list
+            fake_usb(root, "1-3", "1d50", "60a1", "A1")          # Airspy
+            fake_usb(root, "1-4", "0456", "b673", "P1")          # Pluto
+            devs = sdr.discover(str(root))
+        self.assertEqual([d.kind for d in devs], ["sdrplay", "sdrplay", "airspy", "pluto"])
+        self.assertEqual(devs[0].rtl433_device_arg(), "driver=sdrplay,serial=RSP1A")   # two plugged in
+        self.assertEqual(devs[1].rtl433_device_arg(), "driver=sdrplay")
+        self.assertEqual(devs[2].rtl433_device_arg(), "driver=airspy,serial=A1")
+        self.assertEqual(devs[3].rtl433_device_arg(), "driver=plutosdr")
+        self.assertEqual(devs[0].as_dict()["label"], "SDRplay RSP")
+        self.assertEqual(devs[0].sample_rate("1200k"), "2000k")
+        self.assertEqual(devs[0].sample_rate("1000k"), "1000k")
+        self.assertEqual(devs[2].sample_rate("1000k"), "2500k")
+        roles = dict((d.key, r) for d, r in sdr.plan(devs, {devs[2].key: "rtl433-915"}))
+        self.assertEqual(roles[devs[0].key], "rtl433-868")
+        self.assertEqual(roles[devs[2].key], "rtl433-915")
+        self.assertEqual(set(sdr.FIXED_ROLE_FREQS), set(sdr.ROLES) - {"rtl433", "spectrum", "off"})
+
+    def test_single_sdrplay_is_not_picked_by_serial(self):
+        with tempfile.TemporaryDirectory() as t:
+            fake_usb(Path(t), "1-1", "1df7", "3000", "RSP1A")
+            devs = sdr.discover(t)
+        self.assertEqual(devs[0].rtl433_device_arg(), "driver=sdrplay")
+
+    def test_macos_ioreg(self):
+        import plistlib
+        tree = [{"idVendor": 0x05ac, "idProduct": 1, "IORegistryEntryChildren": [
+            {"idVendor": 0x0bda, "idProduct": 0x2838, "USB Serial Number": "00000001",
+             "USB Product Name": "RTL2838UHIDIR", "locationID": 0x01100000, "USB Address": 3},
+            {"idVendor": 0x1df7, "idProduct": 0x3000, "locationID": 0x01200000, "USB Address": 4},
+        ]}]
+        devs = sdr.parse_ioreg(plistlib.dumps(tree))
+        self.assertEqual([(d.kind, d.serial) for d in devs], [("rtl", "00000001"), ("sdrplay", None)])
+        self.assertEqual(devs[0].rtl433_device_arg(), ":00000001")
+        self.assertEqual(sdr.parse_ioreg(b""), [])
+        self.assertEqual(sdr.parse_ioreg(b"not a plist"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

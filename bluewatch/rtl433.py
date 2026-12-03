@@ -167,20 +167,25 @@ class Rtl433Scanner:
     """Runs `rtl_433 -F json`, hopping between RTL433_FREQUENCIES, and
     yields decoded devices. One instance per daemon; receive-only."""
 
-    def __init__(self, device_arg: Optional[str] = None, band_monitor: bool = True, name: str = "") -> None:
+    def __init__(self, device_arg: Optional[str] = None, band_monitor: bool = True, name: str = "",
+                 rate_for=None) -> None:
         self._proc: Optional[asyncio.subprocess.Process] = None
         # rtl_433 -d: an RTL-SDR index or :serial, or a SoapySDR query
-        # ("driver=hackrf"); None = rtl_433's own default (first RTL-SDR).
+        # ("driver=hackrf", "driver=sdrplay"); None = rtl_433's own default (first RTL-SDR).
         self.device_arg = device_arg
         # Only one scanner feeds the shared band monitor (rfband.BAND).
         self.band_monitor = band_monitor
         self.name = name
+        # Maps the wanted sample rate to one this radio offers (sdr.SdrDevice.sample_rate).
+        self.rate_for = rate_for
 
     async def start(self, frequencies: Optional[list[str]] = None, meters: Optional[str] = None) -> bool:
         if not _binary_available():
             logger.info("rtl_433 not installed -- sub-GHz (433/868 MHz) discovery skipped")
             return False
         freqs, sample_rate = hop_plan(frequencies or RTL433_FREQUENCIES, meters)
+        if self.rate_for:
+            sample_rate = self.rate_for(sample_rate)
         # -M level adds rssi/snr/noise (dB) to every decode; without it
         # rtl_433 reports no signal strength at all (issue #8).
         # -F log -v -M noise puts rtl_433's own retune and noise-floor lines

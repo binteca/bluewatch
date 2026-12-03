@@ -22,6 +22,7 @@ from ..config import NTFY_SERVER
 from ..patterns import generate_hourly_heatmap, generate_daily_heatmap
 from .radar_template import RADAR_TEMPLATE
 from .rf_template import RF_TEMPLATE
+from .spectrum_template import SPECTRUM_TEMPLATE
 from .crowd_template import CROWD_TEMPLATE
 from .mesh_template import MESH_TEMPLATE
 from .mesh2_template import MESH2_TEMPLATE
@@ -91,6 +92,8 @@ EARS_PAGE = ui2.apply(EARS_TEMPLATE, "ears", "EARS", "イヤー", _note(EARS_TEM
 _RF_CTRL = re.search(r'\n        <div class="controls">.*?\n        </div>\n', RF_TEMPLATE, re.S).group(0)
 RF_PAGE = ui2.apply(RF_TEMPLATE.replace(_RF_CTRL, "\n"), "rf", "RF LOG", "アールエフ", _note(RF_TEMPLATE),
                     tools='<div class="ui2-toolbox">' + _RF_CTRL.strip() + '</div>')
+# Spectrum: the sweep waterfall (a radio with the job "Spectrum sweep").
+SPECTRUM_PAGE = ui2.apply(SPECTRUM_TEMPLATE, "spectrum", "SPECTRUM", "スペクトラム", _note(SPECTRUM_TEMPLATE))
 
 logger = logging.getLogger(__name__)
 
@@ -280,6 +283,9 @@ class WebServer:
         self.app.router.add_get("/devices", self.index)  # 2.0 name for the All devices page
         self.app.router.add_get("/radar", self.radar_page)
         self.app.router.add_get("/rf", self.rf_page)
+        self.app.router.add_get("/spectrum", self.spectrum_page)
+        self.app.router.add_get("/api/spectrum", self.api_spectrum)
+        self.app.router.add_post("/api/spectrum/range", self.api_spectrum_range)
         self.app.router.add_get("/api/rf-log", self.api_rf_log)
         self.app.router.add_get("/api/rf-band", self.api_rf_band)
         self.app.router.add_get("/api/rf-stations", self.api_rf_stations)
@@ -1720,6 +1726,55 @@ class WebServer:
             if key in sdr.STATUS:
                 sdr.STATUS[key]["role"] = role
         return json_response({"ok": True, "roles": roles, "note": "Applied within 30 seconds."})
+
+    async def spectrum_page(self, request: web.Request) -> web.Response:
+        return web.Response(text=SPECTRUM_PAGE, content_type="text/html")
+
+    async def api_spectrum(self, request: web.Request) -> web.Response:
+        """The waterfall of every radio with the spectrum job. ?key= picks one
+        radio's rows, ?since= only the rows after that sequence number."""
+        from .. import sdr, spectrum
+        radios = []
+        for key, status in sdr.STATUS.items():
+            if status.get("role") != "spectrum":
+                continue
+            lo, hi = spectrum.KIND_RANGE.get(status.get("kind"), (24, 1700))
+            sweep = spectrum.SWEEPS.get(key)
+            radios.append({"key": key, "label": status.get("label"), "serial": status.get("serial"),
+                           "state": status.get("state"), "error": status.get("error"),
+                           "tool": spectrum.tool_for(status.get("kind") or ""), "min": lo, "max": hi,
+                           "lo": sweep.lo if sweep else None, "hi": sweep.hi if sweep else None})
+        key = request.query.get("key") or (radios[0]["key"] if radios else "")
+        try:
+            since = max(0, int(request.query.get("since", "0")))
+        except ValueError:
+            since = 0
+        sweep = spectrum.SWEEPS.get(key)
+        return json_response({"radios": radios, "key": key, "sdr_count": sum(1 for v in sdr.STATUS.values() if v.get("key")),
+                              "waterfall": sweep.waterfall.snapshot(since) if sweep else None})
+
+    async def api_spectrum_range(self, request: web.Request) -> web.Response:
+        """Set the range one radio sweeps, in MHz."""
+        from .. import sdr, spectrum
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        key = data.get("key") if isinstance(data, dict) else None
+        status = sdr.STATUS.get(key) if isinstance(key, str) else None
+        if not status:
+            return json_response({"error": "That radio is not plugged in."}, status=404)
+        try:
+            lo, hi = float(data.get("lo")), float(data.get("hi"))
+        except (TypeError, ValueError):
+            return json_response({"error": "Give the start and end of the range in MHz."}, status=400)
+        if not (lo == lo and hi == hi) or hi - lo < 1:
+            return json_response({"error": "The range must be at least 1 MHz wide."}, status=400)
+        lo, hi = spectrum.clamp_range(status.get("kind") or "", lo, hi)
+        ranges = spectrum.load_ranges(await db.get_raw_setting("spectrum_ranges"))
+        ranges[key] = [lo, hi]
+        await db.set_setting("spectrum_ranges", json.dumps(ranges))
+        return json_response({"ok": True, "lo": lo, "hi": hi, "note": "Applied within 30 seconds."})
 
     async def api_sdr_serial(self, request: web.Request) -> web.Response:
         """Give an RTL-SDR that shares its serial with another one a serial of

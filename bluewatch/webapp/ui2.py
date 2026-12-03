@@ -29,6 +29,7 @@ NAV = [
     ("mesh", "/mesh", "Mesh"),
     ("ears", "/ears", "Ears"),          # shown once an ear is set up (ui2.js)
     ("rf", "/rf", "RF log"),
+    ("spectrum", "/spectrum", "Spectrum"),
     ("config", "/settings", "Config"),
 ]
 

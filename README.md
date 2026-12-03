@@ -498,18 +498,51 @@ APRS beacons and LoRaWAN operators.
 
 ## Radios (SDR)
 
-**Config > Radios (SDR)** lists every RTL-SDR and HackRF on USB, and each one
-gets a job:
+**Config > Radios (SDR)** lists every SDR on USB, and each one gets a job.
+Radios are found on Linux and on macOS.
+
+| Radio | Opened through | Needs |
+|---|---|---|
+| RTL-SDR | rtl_433 directly | `rtl-sdr` |
+| HackRF One | SoapySDR `driver=hackrf` | `hackrf`, `soapysdr-module-hackrf` |
+| SDRplay RSP (RSP1, RSP1A, RSP1B, RSP2, RSPduo, RSPdx) | SoapySDR `driver=sdrplay` | the SDRplay API service from sdrplay.com, and SoapySDRPlay3 |
+| Airspy R2 | SoapySDR `driver=airspy` | `soapysdr-module-airspy` |
+| LimeSDR | SoapySDR `driver=lime` | `soapysdr-module-lms7` |
+| bladeRF | SoapySDR `driver=bladerf` | `soapysdr-module-bladerf` |
+| ADALM-Pluto | SoapySDR `driver=plutosdr` | SoapyPlutoSDR |
+
+Every radio except an RTL-SDR needs an rtl_433 built with SoapySDR. Only the
+RTL-SDR and HackRF paths have run on real hardware; the others are wired the
+same way and are untested.
 
 | Job | What it does |
 |---|---|
-| rtl_433 | Decodes 433/868 MHz sensors on the frequencies set below it (the classic setup) |
-| rtl_433 on 868 MHz | Parks a second radio on 868 MHz (meters, alarms) so neither has to hop |
+| rtl_433 | Decodes sensors on the frequencies set below it (the classic setup) |
+| rtl_433 on 868 MHz | Parks a radio on 868 MHz (meters, alarms) so none has to hop |
+| rtl_433 on 315 MHz | Parks a radio on 315 MHz (remotes and tyre sensors in the Americas and Asia) |
+| rtl_433 on 915 MHz | Parks a radio on the 902-928 MHz band (sensors and meters in the Americas and Australia) |
+| Spectrum sweep (waterfall) | Steps across a wide range and shows the power in every slice on the **Spectrum** page |
 
 Receive only: every SDR process is built by one function that only accepts
-receive tools (`rtl_433`, `hackrf_info`), so the HackRF's
-transmit tool is never started. A HackRF needs `sudo apt install hackrf
-soapysdr-module-hackrf`.
+receive tools (`rtl_433`, `hackrf_info` and the sweep tools below), so no
+transmit tool is ever started, whichever radio is plugged in.
+
+### Spectrum
+
+Give a radio the job **Spectrum sweep (waterfall)** and the **Spectrum** page
+shows what it hears: the latest sweep with the loudest level seen, a
+waterfall of the last 30 minutes (one row every 5 seconds, newest on top) and
+the strongest signals above the floor. The range is set on the page, within
+what the radio can tune. Nothing is stored; the waterfall starts empty after
+a restart. A radio that sweeps cannot decode sensors at the same time.
+
+| Radio | Sweep tool | Widest range |
+|---|---|---|
+| RTL-SDR | `rtl_power` (the `rtl-sdr` package) | 24-1700 MHz |
+| HackRF One | `hackrf_sweep` (the `hackrf` package) | 1-6000 MHz |
+| SDRplay RSP and the other SoapySDR radios | `soapy_power` (`pip install soapy_power`) | SDRplay 1-2000 MHz |
+
+The sweep has been tested with made-up sweep lines only, not on a radio.
 
 ## Perimeter
 
