@@ -1,0 +1,46 @@
+plugins {
+    id "com.android.application"
+}
+
+// Release signing comes from the CI signing environment only. The keystore
+// path and passwords are never in the repository; without them the release
+// variant is not signed and CI publishes the debug build instead.
+def keystorePath = System.getenv("BLUEWATCH_ANDROID_KEYSTORE")
+
+android {
+    namespace "io.binteca.bluewatch"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "io.binteca.bluewatch"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv("BLUEWATCH_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("BLUEWATCH_ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("BLUEWATCH_ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystorePath) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

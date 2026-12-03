@@ -1,0 +1,17 @@
+# BlueWatch CI. The Android client builds on the estate Arch Linux build VM
+# (rules.md #52/#60). macOS and iOS builds are archived on the MacBook Pro and
+# delivered through TestFlight (rules.md #69, apps/apple/testflight.sh).
+stages: [build]
+
+build:android:
+  stage: build
+  tags: [arch-linux-android]
+  script:
+    - ./ci/android.sh
+  artifacts:
+    name: bluewatch-android-$CI_COMMIT_SHORT_SHA
+    paths: [dist/android/]
+    expire_in: 30 days
+  rules:
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web"

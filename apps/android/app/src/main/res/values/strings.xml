@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BlueWatch</string>
+    <string name="setup_intro">Enter the address of your BlueWatch server. It is the machine running the scanner, on the same network as this device.</string>
+    <string name="address_hint">192.168.1.20:8080</string>
+    <string name="connect">Connect</string>
+    <string name="checking">Checking…</string>
+    <string name="bad_address">That does not look like a server address. Try something like 192.168.1.20:8080.</string>
+    <string name="unreachable">Could not reach the server. %1$s</string>
+    <string name="not_bluewatch">Something answered at that address, but it is not a BlueWatch server.</string>
+    <string name="cannot_reach">Cannot reach %1$s</string>
+    <string name="try_again">Try again</string>
+    <string name="change_server">Change server</string>
+    <string name="dashboard">Dashboard</string>
+    <string name="reload">Reload</string>
+    <string name="connected_to">Connected to %1$s</string>
+    <string name="cancel">Cancel</string>
+</resources>

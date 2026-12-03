@@ -1,0 +1,61 @@
+{
+  "setup": {
+    "kind": "native_app",
+    "name": "bluewatch",
+    "suite": "binteca",
+    "runtime": "python",
+    "driver": "native",
+    "repo": "chmjdev/bluewatch",
+    "port": 0,
+    "stages": [
+      "dev"
+    ],
+    "prod_domain": "",
+    "uat_domain": "",
+    "loopback_only": false,
+    "control_plane": false,
+    "static_only": false,
+    "health_path": "",
+    "run_command": "./install.sh install",
+    "prepare_command": "",
+    "shutdown_command": "launchctl unload ~/Library/LaunchAgents/com.bluewatch.daemon.plist",
+    "grace_seconds": 30,
+    "datastore": "sqlite",
+    "data_path": "/Users/mziwamadoda/.local/share/bluewatch",
+    "gate_key": "",
+    "required": [],
+    "generated": [],
+    "defaults": {},
+    "imports": [],
+    "secret_stage": "dev",
+    "uat_host": "",
+    "prod_host": "",
+    "administrator": "none"
+  },
+  "project": "/Users/mziwamadoda/Projects/Binteca/Security/bluewatch",
+  "name": "bluewatch",
+  "writes": [
+    "jcds.config",
+    "start.sh if absent",
+    "PREGOLIVE.md if absent",
+    ".env.example if absent",
+    ".gitignore",
+    ".jcds-onboarding.json",
+    "secret-store bluewatch:dev"
+  ],
+  "findings": [
+    {
+      "Standard": "§3 technical consistency",
+      "Slug": "execution-driver",
+      "Severity": "WARN",
+      "Message": "driver is \"native\" but the project still carries a Dockerfile — one of the two is wrong",
+      "Repairable": false
+    }
+  ],
+  "pending": [
+    "Verify the actual CLI/native application build, signing/distribution, source accuracy, device/runtime behavior and release acceptance",
+    "Verify app-private persistent storage and backup/restore where used; never create a hosted service to stand in for a native application",
+    "Publish reviewed source; complete real credential and administrator onboarding if declared; configuration alone is not a release"
+  ],
+  "applied": true
+}
